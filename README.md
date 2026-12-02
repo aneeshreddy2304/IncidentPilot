@@ -140,6 +140,3 @@ Generated dependency directories, build outputs, local kubeconfigs, and compiled
 
 Review `docs/architecture.md`, `docs/security.md`, and deployment documentation before connecting a cluster. The repository provides demo tooling; the project should not be represented as an autonomous production remediation service.
 
-## Upstream and license
-
-IncidentPilot adapts the Apache-2.0-licensed [Kentinel](https://github.com/emreoztoprak/kentinel) codebase for the CMSC 691 project. The repository retains the applicable Apache License and upstream NOTICE. This statement describes verified source provenance; it does not assign authorship of later IncidentPilot-specific changes.
