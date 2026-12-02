@@ -1,168 +1,45 @@
-# Security
+# Security model
 
-Read this before running the console anywhere that isn't your own machine.
+IncidentPilot is a private operator console. It has no application authentication and is not intended to be exposed directly to the internet. Use localhost bindings or a private Kubernetes port-forward. Adding an ingress or public listener changes the trust boundary and requires separate authentication and network controls.
 
-## Operating mode: readonly (default) vs assisted
+## Readonly and assisted modes
 
-IncidentPilot runs in one of two modes, chosen at deploy time (`mode` Helm value /
-`INCIDENTPILOT_MODE` env) and enforced primarily by the **server ServiceAccount's
-RBAC** — not just app code:
+`readonly` is the default deployment mode. Server handlers reject cluster mutation/exec operations in that mode; the default cluster RBAC also omits write privileges. The investigator uses read tools and stores insights/proposals rather than applying cluster changes itself.
 
-| | `readonly` (default) | `assisted` |
-| --- | --- | --- |
-| Server RBAC | get/list/watch + `pods/log` | adds `update`/`patch` + `pods/exec` |
-| Manifest editor / terminal | disabled (hidden; RBAC-blocked) | enabled |
-| Agent remediation proposals | none | agent may propose changes |
-| Can IncidentPilot change a resource? | **No — impossible at the cluster level** | Only via a human-approved proposal |
+In `assisted` mode, an operator can review a proposal and ask the server to apply it. The server fetches the stored proposal and checks its status and resource identity. Assisted mode also enables direct operator YAML editing and pod exec. Proposal approval is the AI-remediation boundary, not a second approval requirement for all manual actions.
 
-In readonly mode the server's ServiceAccount literally lacks write and exec
-verbs, so even an app bug or a compromised LLM cannot mutate anything —
-Kubernetes rejects the call. Switching modes requires a redeploy (an admin
-decision), so a UI user can't grant themselves write access.
+## Credentials differ by deployment mode
 
-**Assisted mode never applies anything autonomously.** The LLM-facing agent
-still has zero write RBAC; it can only *propose* a change (a target + a full
-proposed manifest + a rationale), which a human reviews as a diff and
-approves. Only then does the **server** (not the agent) apply it, via the same
-guarded path the manifest editor uses, and record the outcome in an audit
-trail. So even a prompt-injected agent (pod logs are attacker-influenced
-input!) can at most put a proposal in the queue for a human to reject — it
-cannot touch the cluster on its own. Approval means *actually reviewing the
-diff*: a proposal is only as safe as the person clicking approve.
+| Deployment | Boundary to verify |
+|---|---|
+| Helm / raw cluster manifests | Separate server and investigator ServiceAccounts; mode-appropriate RBAC. The investigator should retain read-only access without Secrets access. |
+| Docker Compose | Both containers mount a host kubeconfig. Mounting the file read-only does not reduce the permissions granted by its credentials. Supply restricted identities; do not assume the cluster-mode separation applies automatically. |
+| Local binaries | Effective rights follow the selected kubeconfig/in-cluster identity. Verify that identity before use. |
 
-## No authentication in v1
+`readonly` application checks are defense in depth, not a replacement for least-privilege Kubernetes credentials. Limit scope to the namespaces/resources actually needed for the environment.
 
-Anyone who can reach the server port can, within the server's RBAC scope for
-the current mode:
+## Model inputs and external providers
 
-- read every resource the UI shows (including Secret manifests via the YAML view),
-- in **assisted** mode: edit manifests, exec into pods, and approve agent proposals.
+Investigation can read cluster state, events and pod logs. Those inputs may themselves contain application secrets or personal data. When a cloud provider is selected, relevant context is sent to that provider; the local Ollama option changes that data path but does not establish a comprehensive privacy guarantee.
 
-Deploy accordingly:
+Review data-handling requirements before connecting university, customer, or production clusters. Treat model output and cluster/log content as untrusted. Operator review remains necessary even for apparently small YAML changes.
 
-| Mode | Guardrail |
-| --- | --- |
-| Docker | Ports bind to `127.0.0.1` only (see `docker-compose.yml`) |
-| In-cluster | ClusterIP Services only, no Ingress shipped; access via `kubectl port-forward` (which itself requires kubeconfig credentials) |
+## Stored provider settings
 
-Do not add an Ingress/LoadBalancer in front of this UI on a shared network.
-Token auth and OIDC are on the roadmap; until then `kubectl port-forward` *is*
-the auth layer.
+The agent encrypts persisted settings with AES-256-GCM. A generated `.settings.key` file lives beside the SQLite database with owner-only file permissions. Encryption protects the database contents in isolation; an actor who can read both the database and key can decrypt them. Protect the volume, host access and backups together. This is not external KMS-backed key separation.
 
-## Two trust domains by design
+Settings persistence requires the configured database/key path to remain writable and durable. Runtime settings can override first-boot environment defaults; see [configuration](configuration.md).
 
-| | server | agent |
-| --- | --- | --- |
-| Cluster access | get/list/watch + `pods/log` (+ `update`/`patch` + `pods/exec` in assisted mode) | get/list/watch + `pods/log` **only, always** |
-| Secrets | readable (needed for the resource browser) | **no access** |
-| Talks to LLM | never | yes |
-| Applies changes | yes, on human approval (assisted mode) | **never** — proposes only |
+## Outbound requests
 
-The consequence holds in both modes: **nothing that touches the LLM can
-mutate the cluster or read secrets.** The agent's RBAC never gains write or
-exec verbs regardless of mode. Even if a model hallucinates, is
-prompt-injected via pod logs, or a provider is compromised, the worst it can
-do is generate a proposal a human must review and approve — it cannot apply
-anything itself.
+The `safehttp` client blocks link-local/cloud-metadata addresses after DNS resolution. It intentionally permits private cluster addresses for integrations such as Ollama and Prometheus; it is not a complete private-network egress restriction. Apply environment-level outbound policy where appropriate.
 
-## What leaves your machine/cluster
+## Before connecting a cluster
 
-With a cloud provider (`anthropic`, `openai`, `deepseek`, `gemini`), the
-agent sends to that provider's API:
+- Keep the console private; do not publish its UI/agent ports without an authenticated access layer.
+- Verify mode, RBAC and the actual kubeconfig permissions in the chosen deployment.
+- Use a disposable cluster for demo failure/remediation commands.
+- Keep API keys, kubeconfigs, logs and database backups out of source control and screenshots.
+- Review the exact manifest diff and resource identity before applying a proposal.
 
-- the periodic snapshot (resource names, namespaces, counts, conditions,
-  warning-event messages),
-- for queries: your prompt plus tool outputs (which can include pod logs and
-  resource manifests the model requested — but never Secret contents, since
-  the agent has no secrets RBAC).
-
-With `LLM_PROVIDER=ollama`, nothing leaves your infrastructure.
-
-Separately, the **browser** (not the cluster) periodically calls GitHub's
-public releases API to power the dashboard's update-check card — this is a
-client-side request from whoever's viewing the UI, not an outbound call
-from any pod, so it adds no new egress requirement to the cluster. It sends
-nothing beyond a standard HTTPS GET; no cluster data is included.
-
-## Secret handling
-
-IncidentPilot takes the same approach as most admin-panel-style applications
-(Grafana, WordPress, etc.): a deploy-time credential (env var / Secret) is
-consulted **once**, to seed a brand-new install, and the application's own
-database is the permanent source of truth for everything after that. There
-is deliberately no live sync between the two.
-
-- The agent's ClusterRole excludes `secrets` entirely, and this never
-  changes at runtime — the agent has no code path that reads a Kubernetes
-  Secret after boot.
-- LLM API keys and notification webhooks can be set from the Settings page
-  but are **write-only**: `GET /api/v1/agent/config` only ever reports
-  set/not-set booleans, and the raw values never appear in any UI or API
-  response.
-- A value saved from the Settings UI is persisted by the agent to a
-  `settings` table in its own SQLite file (the same one review history
-  lives in) — **encrypted with AES-256-GCM**, not stored as plaintext or
-  base64. The encryption key is a random 32 bytes generated on first boot
-  and kept as a sibling file next to the database (mode `0600`), on the
-  same PVC — nothing new to mount, no separate Kubernetes Secret to manage.
-  It never appears in any Kubernetes object, so it's outside the resource
-  browser's reach entirely.
-- The `agent-secrets` Secret only matters **once**: on the agent's very
-  first boot, when its database is genuinely empty (a fresh install, or
-  the PVC was lost). From that moment on the agent's database is
-  authoritative and the Secret is never read again — not on restart, not
-  on a `helm upgrade`, not if you edit it directly. Replace the committed
-  `REPLACE_ME` placeholders out-of-band for a scripted first install, but
-  don't expect editing this Secret later to do anything; use the Settings
-  UI instead. See [deployment.md](deployment.md).
-  Remember the flip side of write access from the UI: since it has no
-  auth, anyone who can reach it can *replace* the key or redirect the
-  agent to their own Ollama host — one more reason to keep this behind
-  `kubectl port-forward`.
-- The UI's Secret YAML view shows base64 data as stored, for **any** Secret
-  in the cluster — treat UI access as secret access when deciding who may
-  reach the port. This does *not* apply to values set via the Settings UI
-  (see above), which never reach a Kubernetes Secret at all.
-
-## Hardening already in place
-
-- Both containers: distroless base, non-root, read-only rootfs, all
-  capabilities dropped, resource limits.
-- Manifest updates verify kind/name/namespace match the URL (no cross-object
-  writes from a stale editor tab).
-- Exec/log/tool inputs are capped (lines, bytes, iterations) to bound abuse.
-- WebSocket exec sessions die with the connection; stdin closes the shell.
-- The exec WebSocket checks `Origin` against the request host, so a
-  malicious website you happen to have open can't script a connection to
-  your local IncidentPilot instance (cross-site WebSocket hijacking) — this is a
-  best-effort layer, not a substitute for keeping the port off shared
-  networks.
-- Settings saved from the UI (API keys, webhook URLs) are encrypted at rest
-  in the agent's local database, never stored as plaintext or base64 — see
-  Secret handling above. The database and its WAL sidecars are owner-only
-  (0600), like the encryption key next to them.
-- The agent reaches several **user-supplied URLs** (the Ollama host, the
-  Prometheus URL, and notification webhooks). Because those requests
-  originate from the agent's in-cluster network position, they're a
-  server-side request forgery (SSRF) surface. Two guardrails limit it: the
-  outbound dialer refuses connections to link-local / cloud-metadata
-  addresses (`169.254.169.254` and friends — checked on the *resolved* IP,
-  so DNS rebinding doesn't help), keeping the node's cloud IAM credentials
-  off-limits even though the agent has no Kubernetes secrets access; and no
-  upstream response body is ever echoed into a UI-visible error, so a
-  misconfigured URL can't be turned into a read primitive. Ordinary
-  cluster-private addresses stay reachable — the bundled Ollama and
-  Prometheus need them.
-- The dashboard's update-check card treats the GitHub API response as
-  untrusted: the version shown (and embedded in the suggested `helm upgrade`
-  command) is rebuilt from parsed semver components — a hostile release tag
-  name can't smuggle shell text into your clipboard — and the release link
-  is only rendered for a plain `https://github.com/` URL.
-- The release pipeline pins all third-party actions to commit SHAs, and
-  validates the release version against a strict pattern before it can
-  reach any shell or artifact name — a crafted tag or workflow input fails
-  the build instead of executing.
-
-## Reporting
-
-It's a hobby project — open an issue. Don't run it on the internet.
+No security certification or penetration-test result is claimed. See [architecture](architecture.md) and [deployment](deployment.md) for implementation details.
