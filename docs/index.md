@@ -14,7 +14,7 @@ hero:
       link: /deployment
     - theme: alt
       text: View on GitHub
-      link: https://incidentpilot.local/incidentpilot
+      link: https://github.com/aneeshreddy2304/IncidentPilot
 
 features:
   - text: AI-assisted investigation
@@ -45,22 +45,19 @@ const track = ref(null)
 const current = ref(0)
 
 const slides = [
-  { img: '/screenshots/incidentpilot-dashboard-light.png',
-    alt: 'Dashboard with the AI cluster review flagging incidents',
-    caption: 'The AI review flags a typo’d image tag, an unschedulable pod, and a crash loop — each with a concrete recommendation (staged with make demo-incident).' },
-  { img: '/screenshots/incidentpilot-assistant-light.png',
+  { img: '/screenshots/incidentpilot-dashboard-live.png',
+    alt: 'IncidentPilot command center with live cluster status',
+    caption: 'The current IncidentPilot command center combines cluster health, AI review status, workload counts, warnings, and recent signals.' },
+  { img: '/screenshots/incidentpilot-ai-assistant-live.png',
     alt: 'AI assistant chat',
     caption: 'Ask anything about the cluster — the assistant investigates with read-only tools and streams a grounded answer.' },
-  { img: '/screenshots/incidentpilot-history-light.png',
+  { img: '/screenshots/incidentpilot-review-history-live.png',
     alt: 'AI review history',
     caption: 'Every review is persisted: filter by status, see when an incident started and when it recovered.' },
-  { img: '/screenshots/incidentpilot-pods-light.png',
+  { img: '/screenshots/incidentpilot-pods-live.png',
     alt: 'Pod browser',
     caption: 'A full resource browser underneath: pods, deployments, YAML editing, logs, terminal, events.' },
-  { img: '/screenshots/incidentpilot-events-light.png',
-    alt: 'Cluster events',
-    caption: 'Cluster events with namespace and type filters.' },
-  { img: '/screenshots/incidentpilot-settings-light.png',
+  { img: '/screenshots/incidentpilot-settings-live.png',
     alt: 'Settings page',
     caption: 'Switch between five LLM providers, wire up Discord/Slack/Teams alerts and the daily report — all from the UI, persisted encrypted.' },
 ]
@@ -148,11 +145,10 @@ function go(dir) {
 .shots-dots span.active { background: var(--vp-c-brand-1); }
 </style>
 
-And the assisted-mode loop end to end — the assistant diagnoses the broken
-checkout pod, proposes the fix as a reviewable diff, and after an inline
-human approval the server applies it and verifies the rollout:
-
-![Diagnose, propose, approve, fixed — the assisted-mode remediation flow](/screenshots/incidentpilot-approve-fix.gif)
+In assisted mode, an AI proposal appears as a reviewable before/after diff.
+The operator may approve and apply it or reject it. Proposal creation does not
+mutate Kubernetes; the separate server performs an approved change with its
+own credentials. See [Security](/security) for the exact authority boundary.
 
 ## Quickstart
 
@@ -174,6 +170,14 @@ By default IncidentPilot installs in **read-only mode**: it observes and answers
 questions but cannot change any resource. Deploy with `--set mode=assisted`
 to enable approval-gated remediation, manifest editing, and the pod
 terminal — details in [Security](/security).
+
+## Upstream and license
+
+IncidentPilot adapts the Apache-2.0-licensed
+[Kentinel](https://github.com/emreoztoprak/kentinel) codebase for the CMSC 691
+project. Applicable upstream attribution is retained in the repository's
+`LICENSE` and `NOTICE` files. This provenance statement does not assign
+authorship of later IncidentPilot-specific changes.
 
 ## Try it: break a shop, watch the AI find it
 
